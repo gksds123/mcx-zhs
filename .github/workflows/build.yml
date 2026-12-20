@@ -1,0 +1,64 @@
+name: build-mcx-ipa
+on:
+  workflow_dispatch:
+    inputs:
+      ipa_url:
+        description: "Direct URL to the CLEAN ipa (MediaFire file link or a GitHub release asset URL)"
+        required: true
+
+jobs:
+  build:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build mcx.dylib
+        run: |
+          chmod +x build.sh
+          ./build.sh
+          file mcx.dylib
+
+      - name: Build insert_dylib
+        run: |
+          git clone --depth 1 https://github.com/Tyilo/insert_dylib
+          cd insert_dylib
+          SRC=$(find . -name '*.c')
+          echo "sources: $SRC"
+          clang -O2 -o insert_dylib $SRC -framework Foundation
+          echo "$PWD" >> "$GITHUB_PATH"
+
+      - name: Download clean ipa
+        run: |
+          URL="${{ github.event.inputs.ipa_url }}"
+          if echo "$URL" | grep -q 'mediafire.com/file/'; then
+            page=$(curl -sL "$URL")
+            dl=$(echo "$page" | grep -oE 'https://download[0-9]+\.mediafire\.com[^"]+' | head -1)
+            echo "resolved: $dl"
+            curl -L -o clean.ipa "$dl"
+          else
+            curl -L -o clean.ipa "$URL"
+          fi
+          ls -la clean.ipa
+          unzip -l clean.ipa >/dev/null
+
+      - name: Inject mcx.dylib
+        run: |
+          mkdir work && cd work
+          unzip -q ../clean.ipa
+          APP=$(ls -d Payload/*.app | head -1)
+          EXE=$(/usr/libexec/PlistBuddy -c "Print CFBundleExecutable" "$APP/Info.plist")
+          echo "app: $APP  exe: $EXE"
+          mkdir -p "$APP/Frameworks"
+          cp ../mcx.dylib "$APP/Frameworks/mcx.dylib"
+          insert_dylib --strip-codesig --inplace \
+            "@executable_path/Frameworks/mcx.dylib" "$APP/$EXE"
+          otool -l "$APP/$EXE" | grep -i -A2 mcx
+          zip -qr ../Zombie_High_School_mcx.ipa Payload
+
+      - name: Upload finished ipa
+        uses: actions/upload-artifact@v4
+        with:
+          name: Zombie_High_School_mcx
+          path: Zombie_High_School_mcx.ipa
+          retention-days: 7
+          
